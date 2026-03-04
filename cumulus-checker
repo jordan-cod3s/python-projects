@@ -1,0 +1,199 @@
+"""
+Instagram Handle Availability Checker
+Monitors @cumulus and notifies you when it becomes available.
+
+SETUP:
+1. Install dependencies:
+   pip install requests plyer schedule twilio
+
+2. Fill in your credentials in the CONFIGURATION section below.
+
+3. Run: python cumulus_checker.py
+"""
+
+import requests
+import schedule
+import time
+import logging
+from datetime import datetime
+
+# ──────────────────────────────────────────────
+# CONFIGURATION — edit these before running
+# ──────────────────────────────────────────────
+
+HANDLE = "cumulus"                  # Instagram handle to watch (no @)
+CHECK_INTERVAL_SECONDS = 900       # How often to check in seconds (900 = 15 minutes)
+
+# Twilio SMS notifications
+# Sign up free at twilio.com — they give you ~$15 in free credits
+TWILIO_SID   = ""                  # e.g. "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+TWILIO_TOKEN = ""                  # e.g. "your_auth_token"
+TWILIO_FROM  = ""                  # Your Twilio number, e.g. "+15551234567"
+TWILIO_TO    = ""                  # Your real phone number, e.g. "+15559876543"
+
+# Email notifications (optional — leave empty strings to skip)
+SMTP_EMAIL    = ""                  # Your Gmail address, e.g. "you@gmail.com"
+SMTP_PASSWORD = ""                  # Gmail App Password (NOT your login password)
+                                    # Get one at: myaccount.google.com/apppasswords
+NOTIFY_EMAIL  = ""                  # Where to send alerts (can be same as above)
+
+# ──────────────────────────────────────────────
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)s  %(message)s",
+    handlers=[
+        logging.FileHandler("cumulus_checker.log"),
+        logging.StreamHandler(),
+    ],
+)
+log = logging.getLogger(__name__)
+
+
+# ── Availability check ────────────────────────
+
+def is_handle_available(handle: str) -> bool | None:
+    """
+    Returns True  → handle is available (profile page 404s)
+             False → handle is taken
+             None  → request failed / rate-limited
+    """
+    url = f"https://www.instagram.com/{handle}/"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/122.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        if resp.status_code == 404:
+            return True
+        elif resp.status_code == 200:
+            return False
+        else:
+            log.warning(f"Unexpected status code: {resp.status_code}")
+            return None
+    except requests.RequestException as e:
+        log.error(f"Request error: {e}")
+        return None
+
+
+# ── Notifications ─────────────────────────────
+
+def notify_sms(handle: str):
+    """Send an SMS alert via Twilio."""
+    if not all([TWILIO_SID, TWILIO_TOKEN, TWILIO_FROM, TWILIO_TO]):
+        return
+    try:
+        from twilio.rest import Client
+        client = Client(TWILIO_SID, TWILIO_TOKEN)
+        client.messages.create(
+            body=(
+                f"🎉 @{handle} is available on Instagram! "
+                f"Grab it now: https://www.instagram.com/accounts/emailsignup/"
+            ),
+            from_=TWILIO_FROM,
+            to=TWILIO_TO,
+        )
+        log.info(f"SMS notification sent to {TWILIO_TO}.")
+    except Exception as e:
+        log.error(f"SMS failed: {e}")
+
+
+def notify_desktop(handle: str):
+    """Show a desktop popup notification."""
+    try:
+        from plyer import notification
+        notification.notify(
+            title="🎉 Instagram Handle Available!",
+            message=f"@{handle} is now available — grab it fast!",
+            timeout=30,
+        )
+        log.info("Desktop notification sent.")
+    except Exception as e:
+        log.warning(f"Desktop notification failed: {e}")
+
+
+def notify_email(handle: str):
+    """Send an email alert via Gmail SMTP."""
+    if not all([SMTP_EMAIL, SMTP_PASSWORD, NOTIFY_EMAIL]):
+        return
+    import smtplib
+    from email.mime.text import MIMEText
+
+    subject = f"🎉 @{handle} is available on Instagram!"
+    body = (
+        f"Good news! The Instagram handle @{handle} appears to be available.\n\n"
+        f"Grab it now before someone else does:\n"
+        f"https://www.instagram.com/accounts/emailsignup/\n\n"
+        f"Detected at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    )
+    msg = MIMEText(body)
+    msg["Subject"] = subject
+    msg["From"]    = SMTP_EMAIL
+    msg["To"]      = NOTIFY_EMAIL
+
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(SMTP_EMAIL, SMTP_PASSWORD)
+            server.sendmail(SMTP_EMAIL, NOTIFY_EMAIL, msg.as_string())
+        log.info(f"Email notification sent to {NOTIFY_EMAIL}.")
+    except Exception as e:
+        log.error(f"Email failed: {e}")
+
+
+def alert(handle: str):
+    """Fire all enabled notifications."""
+    notify_sms(handle)
+    notify_desktop(handle)
+    notify_email(handle)
+
+    # Also print a big banner to the console
+    print("\n" + "═" * 50)
+    print(f"  🎉  @{handle} IS AVAILABLE — ACT NOW!")
+    print(f"  👉  https://www.instagram.com/accounts/emailsignup/")
+    print("═" * 50 + "\n")
+
+
+# ── Main check loop ───────────────────────────
+
+def check():
+    log.info(f"Checking @{HANDLE}...")
+    result = is_handle_available(HANDLE)
+
+    if result is True:
+        log.info(f"@{HANDLE} appears to be AVAILABLE!")
+        alert(HANDLE)
+    elif result is False:
+        log.info(f"@{HANDLE} is still taken.")
+    else:
+        log.warning("Could not determine status (network issue or rate-limited).")
+
+
+def main():
+    print(f"\n Instagram Handle Watcher")
+    print(f" Monitoring: @{HANDLE}")
+    print(f" Interval:   every {CHECK_INTERVAL_SECONDS} seconds")
+    print(f" Log file:   cumulus_checker.log")
+    sms_status   = "✓ enabled" if TWILIO_SID  else "✗ not configured"
+    email_status = "✓ enabled" if SMTP_EMAIL  else "✗ not configured"
+    print(f" SMS:        {sms_status}")
+    print(f" Email:      {email_status}")
+    print(" Press Ctrl+C to stop.\n")
+
+    check()  # Run immediately on startup
+    schedule.every(CHECK_INTERVAL_SECONDS).seconds.do(check)
+
+    try:
+        while True:
+            schedule.run_pending()
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
